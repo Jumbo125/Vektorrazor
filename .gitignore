@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Generierte Build-Artefakte und lokale Assets
 /build/
 /assets/
@@ -8,6 +9,8 @@
 /venv/
 /venv_linux/
 /release/
+=======
+>>>>>>> 3b81d7378168d47af71c9e179bd812abf9dcdd8e
 
 __pycache__/
 *.py[cod]
