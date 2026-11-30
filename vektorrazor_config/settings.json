@@ -7,16 +7,17 @@
     "language": "de",
     "dark_mode": false,
     "theme": "classic",
-    "complexity": "expert",
+    "complexity": "simple",
     "motif_profile": "logo"
   },
   "paths": {
     "last_input_dir": "C:\\Users\\AndreasRottmann\\Desktop\\tmp",
-    "last_input_path": "C:\\Users\\AndreasRottmann\\Desktop\\tmp\\Schnittmaske 01zu Kopie.pdf",
+    "last_input_path": "C:/Users/AndreasRottmann/Desktop/tmp/WhatsApp Image 2026-11-30 at 07.12.38.jpeg",
     "output_dir": "C:\\Users\\AndreasRottmann\\Desktop\\tmp",
-    "output_path": "C:\\Users\\AndreasRottmann\\Desktop\\tmp\\Schnittmaske 01zu Kopie – Seite 1.dxf"
+    "output_path": "C:\\Users\\AndreasRottmann\\Desktop\\tmp\\WhatsApp Image 2026-11-30 at 07.12.38.dxf"
   },
   "export": {
+    "format": "svg",
     "dxf_compatibility": "default",
     "dxf_version": "R2000",
     "live_preview": false

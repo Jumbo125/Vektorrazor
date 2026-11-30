@@ -43,6 +43,7 @@ from typing import Optional, Tuple, List, Any, Dict
 import sys
 import math
 import json
+import logging
 import threading
 import queue
 import time
@@ -59,7 +60,11 @@ import dialogs_scale_export
 import ui_step1
 import ui_step2
 import i18n
+import app_logging
 from i18n import tr
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 def resource_path(relative_path: str) -> Path:
@@ -509,6 +514,7 @@ class WorkflowApp(tk.Tk):
         self.vector_source_from_step1 = False
         self.vector_source_name_var = tk.StringVar(value=tr("status.no_intermediate"))
         self.output_path_var = tk.StringVar()
+        self.export_format_var = tk.StringVar(value="dxf")
         self.pixel_to_mm_var = tk.StringVar(value="1.0")
         self.target_width_mm_var = tk.StringVar(value="")
         self.target_height_mm_var = tk.StringVar(value="")
@@ -530,7 +536,7 @@ class WorkflowApp(tk.Tk):
         self.group_connected_paths_var = tk.BooleanVar(value=True)
         self.force_color_layers_var = tk.BooleanVar(value=True)
         self.object_layers_dxf_var = tk.BooleanVar(value=False)
-        self.preview_mode_var = tk.StringVar(value="object")
+        self.preview_mode_var = tk.StringVar(value="contour")
         self.preview_mode_display_var = tk.StringVar()
         self.use_bezier_var = tk.BooleanVar(value=False)
         self.unique_cad_lines_var = tk.BooleanVar(value=False)
@@ -568,6 +574,9 @@ class WorkflowApp(tk.Tk):
         self.last_rules: List[Any] = []
         self._vector_detection_cache_key: Optional[tuple[Any, ...]] = None
         self._vector_detection_cache_contours: List[Any] = []
+        self._vector_detection_running = False
+        self._vector_detection_cancel_event: Optional[threading.Event] = None
+        self._export_after_vector_detection = False
         self.selected_contour_index: Optional[int] = None
         self.selected_contour_indices: set[int] = set()
         self.vector_select_press: Optional[Tuple[int, int, str]] = None
@@ -631,6 +640,7 @@ class WorkflowApp(tk.Tk):
                 "output_path": "",
             },
             "export": {
+                "format": "dxf",
                 "dxf_compatibility": "default",
                 "dxf_version": "R2000",
                 "live_preview": True,
@@ -834,6 +844,8 @@ class WorkflowApp(tk.Tk):
         motif_key = str(ui_config.get("motif_profile", "mixed"))
         self.motif_profile_var.set(motif_key if motif_key in MOTIF_PROFILE_KEYS else "mixed")
 
+        export_format = str(export_config.get("format", "dxf")).lower()
+        self.export_format_var.set(export_format if export_format in {"svg", "dxf", "pdf"} else "dxf")
         profile = str(export_config.get("dxf_compatibility", "default"))
         self.dxf_compatibility_var.set(profile if profile in DXF_COMPATIBILITY_KEYS else "default")
         version = str(export_config.get("dxf_version", "R2000"))
@@ -854,6 +866,7 @@ class WorkflowApp(tk.Tk):
             self.ui_complexity_var,
             self.motif_profile_var,
             self.live_preview_var,
+            self.export_format_var,
             self.dxf_compatibility_var,
             self.dxf_version_var,
             self.output_path_var,
@@ -879,6 +892,8 @@ class WorkflowApp(tk.Tk):
         motif_key = self.motif_profile_var.get()
         config["ui"]["motif_profile"] = motif_key if motif_key in MOTIF_PROFILE_KEYS else "mixed"
 
+        export_format = self.export_format_var.get().lower()
+        config["export"]["format"] = export_format if export_format in {"svg", "dxf", "pdf"} else "dxf"
         profile = self.dxf_compatibility_var.get()
         config["export"]["dxf_compatibility"] = profile if profile in DXF_COMPATIBILITY_KEYS else "default"
         config["export"]["dxf_version"] = self.get_selected_dxf_version()
@@ -2399,7 +2414,13 @@ class WorkflowApp(tk.Tk):
         except Exception:
             pass
 
-    def show_busy_dialog(self, title: str = "Bitte warten", message: str = "Bild wird analysiert...", cancellable: bool = False) -> None:
+    def show_busy_dialog(
+        self,
+        title: str = "Bitte warten",
+        message: str = "Bild wird analysiert...",
+        cancellable: bool = False,
+        modal: bool = True,
+    ) -> None:
         """Blockiert kurz die Oberfläche, damit man während Auto-Analyse nicht versehentlich klickt."""
         try:
             self.close_busy_dialog()
@@ -2437,7 +2458,8 @@ class WorkflowApp(tk.Tk):
             self._busy_dialog_width = width
             dialog.geometry(f"{width}x{height}+{x}+{y}")
             dialog.minsize(width, height)
-            dialog.grab_set()
+            if modal:
+                dialog.grab_set()
             try:
                 dialog.lift()
                 dialog.focus_force()
@@ -2460,6 +2482,9 @@ class WorkflowApp(tk.Tk):
 
     def request_busy_cancel(self) -> None:
         self._busy_cancel_requested = True
+        cancel_event = self._vector_detection_cancel_event
+        if cancel_event is not None:
+            cancel_event.set()
         self.status_var.set(tr("status.analysis_cancel_requested"))
 
     def _raise_if_cancel_requested(self) -> None:
@@ -3337,8 +3362,8 @@ class WorkflowApp(tk.Tk):
             self.group_connected_paths_var.set(True)
             self.force_color_layers_var.set(True)
             self.object_layers_dxf_var.set(False)
-            self.preview_mode_var.set("object")
-            self.preview_mode_display_var.set(self._preview_label("object"))
+            self.preview_mode_var.set("contour")
+            self.preview_mode_display_var.set(self._preview_label("contour"))
             self.use_bezier_var.set(False)
             self.unique_cad_lines_var.set(False)
             self.duplicate_line_tolerance_var.set("1,5")
@@ -5862,6 +5887,7 @@ class WorkflowApp(tk.Tk):
         self._remember_input_path(path)
         try:
             img = Image.open(path).convert("RGB")
+            self.current_path = Path(path)
             self.vector_image_rgb = np.array(img)
             self._vector_detection_cache_key = None
             self._vector_detection_cache_contours = []
@@ -5878,20 +5904,52 @@ class WorkflowApp(tk.Tk):
             messagebox.showerror(tr("msg.load_error"), str(exc))
 
     def choose_vector_output(self) -> None:
+        export_format = self.export_format_var.get().lower()
+        if export_format not in {"svg", "dxf", "pdf"}:
+            export_format = "dxf"
         current_output = self.output_path_var.get().strip()
-        initial_file = Path(current_output).name if current_output else "vektor_export.dxf"
+        initial_file = Path(current_output).name if current_output else f"vektor_export.{export_format}"
         if self.current_path and not current_output:
-            initial_file = f"{self.current_path.stem}.dxf"
+            initial_file = f"{self.current_path.stem}.{export_format}"
         path = filedialog.asksaveasfilename(
             title="Output speichern",
-            defaultextension=".dxf",
+            defaultextension=f".{export_format}",
             initialdir=self._initial_dir_from_config("output"),
             initialfile=initial_file,
-            filetypes=[("DXF-Datei", "*.dxf"), ("SVG-Datei", "*.svg"), ("Alle Dateien", "*.*")],
+            filetypes=[("SVG-Datei", "*.svg"), ("DXF-Datei", "*.dxf"), ("Vektor-PDF", "*.pdf"), ("Alle Dateien", "*.*")],
         )
         if path:
             self.output_path_var.set(path)
+            suffix = Path(path).suffix.lower().lstrip(".")
+            if suffix in {"svg", "dxf", "pdf"}:
+                self.export_format_var.set(suffix)
             self._save_user_config()
+
+    def on_export_format_changed(self) -> None:
+        """Keep the selected output path's extension in sync with the format control."""
+        export_format = self.export_format_var.get().lower()
+        if export_format not in {"svg", "dxf", "pdf"}:
+            return
+        current_output = self.output_path_var.get().strip()
+        if current_output:
+            self.output_path_var.set(str(Path(current_output).with_suffix(f".{export_format}")))
+        self._save_user_config()
+
+    def save_vector_in_input_folder(self) -> None:
+        """Use the source image directory without opening the file chooser."""
+        source = self.current_path
+        if source is None:
+            raw_input_path = self.input_path_var.get().strip()
+            source = Path(raw_input_path) if raw_input_path else None
+        if source is None:
+            messagebox.showwarning(tr("msg.no_image_title"), "Bitte zuerst ein Eingabebild laden.")
+            return
+        export_format = self.export_format_var.get().lower()
+        if export_format not in {"svg", "dxf", "pdf"}:
+            export_format = "dxf"
+        self.output_path_var.set(str(Path(source).with_suffix(f".{export_format}")))
+        self.status_var.set(f"Ausgabeordner: {Path(source).parent}")
+        self._save_user_config()
 
     def get_vector_rules(self) -> List[Any]:
         return [row.to_rule() for row in self.vector_rows]
@@ -6301,11 +6359,149 @@ class WorkflowApp(tk.Tk):
         )
 
     def detect_and_preview_vector(self, live: bool = False) -> None:
+        """Run contour detection off the Tk event loop, keeping the window responsive."""
+        if self.vector_image_rgb is None:
+            messagebox.showwarning(tr("msg.no_intermediate_title"), tr("msg.no_intermediate_step"))
+            return
+        if self._vector_detection_running:
+            if not live:
+                self.status_var.set("Vektorisierung läuft bereits …")
+            return
+
+        try:
+            rules = self.get_vector_rules()
+            centerline_mode = self.vector_mode_var.get() == "centerline"
+            detection_key = self._vector_detection_key(rules, centerline_mode)
+            if detection_key == self._vector_detection_cache_key:
+                self._detect_and_preview_vector_sync(live=live)
+                return
+
+            image_rgb = self.vector_image_rgb.copy()
+            detection_options = {
+                "closed_paths_only": self.closed_paths_only_var.get() and not centerline_mode,
+                "remove_loose_points": False,
+                "smooth_iterations": 0,
+                "centerline_mode": centerline_mode,
+                "centerline_merge_px": self.get_centerline_merge_px(),
+                "preprocess_enabled": self.preprocess_vector_var.get(),
+                "preprocess_blur": self.get_preprocess_blur(),
+                "preprocess_edge_smoothing": self.get_preprocess_edge_smoothing(),
+                "preprocess_noise_area": self.get_preprocess_noise_area(),
+                "internal_scale": self.get_internal_scale(),
+            }
+        except Exception as exc:
+            LOGGER.exception("Vektorisierung konnte nicht vorbereitet werden")
+            if live:
+                self.status_var.set(f"{tr('msg.recognize_error_title')}: {exc}")
+            else:
+                messagebox.showerror(tr("msg.recognize_error_title"), str(exc))
+            return
+
+        started_at = time.monotonic()
+        result_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+        cancel_event = threading.Event()
+        self._vector_detection_running = True
+        self._vector_detection_cancel_event = cancel_event
+        if not live:
+            self.show_busy_dialog(
+                tr("msg.busy_vector_title"),
+                tr("msg.busy_vector_body"),
+                cancellable=True,
+                modal=False,
+            )
+        self.set_progress(10, tr("progress.detecting_contours"))
+        LOGGER.info(
+            "Vektorisierung im Hintergrund gestartet | Bild=%s | Regeln=%d | Modus=%s | Live=%s",
+            tuple(image_rgb.shape), len(rules), self.vector_mode_var.get(), live,
+        )
+
+        def worker() -> None:
+            try:
+                def worker_progress(fraction: float) -> None:
+                    if cancel_event.is_set():
+                        raise InterruptedError()
+                    result_queue.put(("progress", fraction))
+
+                contours = vector.detect_all_contours(
+                    image_rgb, rules, progress_callback=worker_progress, **detection_options,
+                )
+                result_queue.put(("result", contours))
+            except InterruptedError:
+                result_queue.put(("cancelled", None))
+            except Exception as exc:
+                result_queue.put(("error", exc))
+
+        def finish_worker() -> None:
+            self._vector_detection_running = False
+            self._vector_detection_cancel_event = None
+            if not live:
+                self.close_busy_dialog()
+
+        def show_worker_error(exc: Exception) -> None:
+            self.set_progress(0, tr("progress.detect_error"))
+            self._export_after_vector_detection = False
+            LOGGER.error(
+                "Vektorisierung im Hintergrund fehlgeschlagen | Dauer=%.2fs",
+                time.monotonic() - started_at,
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
+            finish_worker()
+            if live:
+                self.status_var.set(f"{tr('msg.recognize_error_title')}: {exc}")
+            else:
+                messagebox.showerror(tr("msg.recognize_error_title"), str(exc))
+
+        def poll_worker() -> None:
+            try:
+                while True:
+                    kind, payload = result_queue.get_nowait()
+                    if kind == "progress":
+                        self.set_progress(10 + float(payload) * 65, tr("progress.detecting_contours"))
+                        continue
+                    if kind == "cancelled":
+                        self.set_progress(0, tr("status.analysis_cancelled"))
+                        self._export_after_vector_detection = False
+                        LOGGER.info("Vektorisierung abgebrochen | Dauer=%.2fs", time.monotonic() - started_at)
+                        finish_worker()
+                        return
+                    if kind == "error":
+                        show_worker_error(payload)
+                        return
+
+                    self._vector_detection_cache_key = detection_key
+                    self._vector_detection_cache_contours = self._clone_detected_contours(payload)
+                    export_after_detection = self._export_after_vector_detection
+                    self._export_after_vector_detection = False
+                    finish_worker()
+                    # Bei einer Live-Änderung während der Berechnung ist das
+                    # Ergebnis veraltet. Es wird nicht mehr synchron nachgerechnet.
+                    current_rules = self.get_vector_rules()
+                    current_key = self._vector_detection_key(
+                        current_rules, self.vector_mode_var.get() == "centerline",
+                    )
+                    if current_key != detection_key:
+                        if live:
+                            self._schedule_live_preview_if_enabled()
+                        return
+                    self._detect_and_preview_vector_sync(live=live, show_busy=False)
+                    if export_after_detection and self.detected_contours:
+                        self.after_idle(self.export_vector_file)
+                    return
+            except queue.Empty:
+                self.after(50, poll_worker)
+            except Exception as exc:
+                show_worker_error(exc)
+
+        threading.Thread(target=worker, name="vector-detection", daemon=True).start()
+        self.after(50, poll_worker)
+
+    def _detect_and_preview_vector_sync(self, live: bool = False, show_busy: bool = True) -> None:
         if self.vector_image_rgb is None:
             messagebox.showwarning(tr("msg.no_intermediate_title"), tr("msg.no_intermediate_step"))
             return
         self.step2_live_after_id = None
-        if not live:
+        started_at = time.monotonic()
+        if not live and show_busy:
             self.show_busy_dialog(tr("msg.busy_vector_title"), tr("msg.busy_vector_body"), cancellable=True)
         try:
             self._raise_if_cancel_requested()
@@ -6317,6 +6513,10 @@ class WorkflowApp(tk.Tk):
             self.last_rules = rules
             pixel_to_mm = self.get_pixel_to_mm()
             centerline_mode = self.vector_mode_var.get() == "centerline"
+            LOGGER.info(
+                "Vektorisierung gestartet | Bild=%s | Regeln=%d | Modus=%s | Live=%s",
+                tuple(self.vector_image_rgb.shape), len(rules), self.vector_mode_var.get(), live,
+            )
             self.set_progress(10, tr("progress.detecting_contours"))
             def progress_step(fraction: float) -> None:
                 self._raise_if_cancel_requested()
@@ -6381,16 +6581,25 @@ class WorkflowApp(tk.Tk):
             if diagnostic_status:
                 final_status += f" | {diagnostic_status}"
             self.set_progress(100, final_status)
+            LOGGER.info(
+                "Vektorisierung abgeschlossen | Konturen=%d | Export=%d | Punkte=%d | Dauer=%.2fs | Cache=%s",
+                len(self.detected_contours), exported, points, time.monotonic() - started_at, cache_hit,
+            )
         except InterruptedError:
             self.set_progress(0, tr("status.analysis_cancelled"))
+            LOGGER.info("Vektorisierung abgebrochen | Dauer=%.2fs", time.monotonic() - started_at)
         except Exception as exc:
             self.set_progress(0, tr("progress.detect_error"))
+            LOGGER.exception(
+                "Vektorisierung fehlgeschlagen | Dauer=%.2fs | Live=%s",
+                time.monotonic() - started_at, live,
+            )
             if live:
                 self.status_var.set(f"{tr('msg.recognize_error_title')}: {exc}")
             else:
                 messagebox.showerror(tr("msg.recognize_error_title"), str(exc))
         finally:
-            if not live:
+            if not live and show_busy:
                 self.close_busy_dialog()
 
     def render_vector_preview(self) -> None:
@@ -7394,6 +7603,19 @@ class WorkflowApp(tk.Tk):
                 force_color_layers=self.force_color_layers_var.get(),
                 mask_fill_colors=mask_fill_colors,
             )
+        elif suffix == ".pdf":
+            color_like_mask = self.export_color_like_mask_var.get()
+            vector.export_pdf(
+                out,
+                (w, h),
+                contours,
+                pixel_to_mm,
+                fill_closed_shapes=self.fill_closed_shapes_var.get() or color_like_mask,
+                use_bezier=self.use_bezier_var.get(),
+                group_connected_paths=self.group_connected_paths_var.get(),
+                force_color_layers=self.force_color_layers_var.get(),
+                mask_fill_colors=self._build_mask_fill_colors(contours) if color_like_mask else None,
+            )
         elif suffix == ".dxf":
             vector.export_dxf(
                 out,
@@ -7408,7 +7630,7 @@ class WorkflowApp(tk.Tk):
                 object_layers=self.object_layers_dxf_var.get(),
             )
         else:
-            raise ValueError("Output muss .dxf oder .svg sein.")
+            raise ValueError("Output muss .dxf, .svg oder .pdf sein.")
         cad_cleanup = "ein / eindeutige Einzellinien" if self.unique_cad_lines_var.get() else "aus / originale Polylines"
         self.set_progress(100, tr("progress.export_done", out=out, dxf_version=self.get_selected_dxf_version(), cad_cleanup=cad_cleanup))
         messagebox.showinfo(
@@ -7439,9 +7661,9 @@ class WorkflowApp(tk.Tk):
             messagebox.showwarning(tr("msg.no_intermediate_title"), tr("msg.no_intermediate_step"))
             return
         if not self.detected_contours:
+            self._export_after_vector_detection = True
             self.detect_and_preview_vector()
-            if not self.detected_contours:
-                return
+            return
         out = self.output_path_var.get().strip()
         if not out:
             self.choose_vector_output()
@@ -7468,6 +7690,19 @@ class WorkflowApp(tk.Tk):
                     force_color_layers=self.force_color_layers_var.get(),
                     mask_fill_colors=mask_fill_colors,
                 )
+            elif suffix == ".pdf":
+                color_like_mask = self.export_color_like_mask_var.get()
+                vector.export_pdf(
+                    out,
+                    (w, h),
+                    self.detected_contours,
+                    pixel_to_mm,
+                    fill_closed_shapes=self.fill_closed_shapes_var.get() or color_like_mask,
+                    use_bezier=self.use_bezier_var.get(),
+                    group_connected_paths=self.group_connected_paths_var.get(),
+                    force_color_layers=self.force_color_layers_var.get(),
+                    mask_fill_colors=self._build_mask_fill_colors(self.detected_contours) if color_like_mask else None,
+                )
             elif suffix == ".dxf":
                 vector.export_dxf(
                     out,
@@ -7482,7 +7717,7 @@ class WorkflowApp(tk.Tk):
                     object_layers=self.object_layers_dxf_var.get(),
                 )
             else:
-                raise ValueError("Output muss .dxf oder .svg sein.")
+                raise ValueError("Output muss .dxf, .svg oder .pdf sein.")
             cad_cleanup = "ein / eindeutige Einzellinien" if self.unique_cad_lines_var.get() else "aus / originale Polylines"
             self.set_progress(100, tr("progress.export_done", out=out, dxf_version=self.get_selected_dxf_version(), cad_cleanup=cad_cleanup))
             messagebox.showinfo(
@@ -7495,7 +7730,10 @@ class WorkflowApp(tk.Tk):
 
 
 def main() -> None:
+    app_logging.configure_logging()
+    app_logging.install_global_exception_hooks()
     app = WorkflowApp()
+    app_logging.install_tk_exception_handler(app)
     app.mainloop()
 
 

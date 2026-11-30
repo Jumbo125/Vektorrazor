@@ -195,6 +195,11 @@ def _build_step2(self) -> None:
         output_location_btn = ttk.Button(workflow_bar, text=tr("step2.choose_output"), command=self.choose_vector_output)
         output_location_btn.grid(row=1, column=3, padx=(6, 0), pady=(4, 0))
         self._register_i18n(output_location_btn, "text", "step2.choose_output")
+        ttk.Button(
+            workflow_bar,
+            text="Im Bildordner",
+            command=self.save_vector_in_input_folder,
+        ).grid(row=1, column=4, padx=(6, 0), pady=(4, 0))
         pixel_mm_label = ttk.Label(workflow_bar, text=tr("step2.pixel_to_mm"))
         pixel_mm_label.grid(row=2, column=0, sticky="w", pady=(6, 0))
         self._register_i18n(pixel_mm_label, "text", "step2.pixel_to_mm")
@@ -771,11 +776,23 @@ def _build_step2(self) -> None:
         self.scale_export_action_btn.grid(row=0, column=3, sticky="w", padx=(0, 12))
         self._register_i18n(self.scale_export_action_btn, "text", "step2.export_scaled")
 
+        format_frame = ttk.Frame(bottom_actions)
+        format_frame.grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        ttk.Label(format_frame, text="Exportformat:").pack(side="left")
+        for value, label in (("svg", "SVG"), ("dxf", "DXF"), ("pdf", "Vektor-PDF")):
+            ttk.Radiobutton(
+                format_frame,
+                text=label,
+                value=value,
+                variable=self.export_format_var,
+                command=self.on_export_format_changed,
+            ).pack(side="left", padx=(8, 0))
+
         ttk.Checkbutton(
             bottom_actions,
             text="Export wie Farbmaske einfärben",
             variable=self.export_color_like_mask_var
-        ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        ).grid(row=2, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
         panes.add(settings, weight=2)
         panes.add(preview, weight=5)

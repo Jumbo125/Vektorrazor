@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Tuple, Dict, Any, Optional
@@ -2133,7 +2134,7 @@ def export_svg(
                 layer_paths.setdefault(group_key, []).append(path_data)
                 layer_colors[group_key] = color_hex
                 layer_group_ids[group_key] = layer
-            elif not group_connected_paths:
+            else:
                 groups[layer].add(
                     dwg.path(
                         d=path_data,
@@ -2143,46 +2144,20 @@ def export_svg(
                     )
                 )
 
-        if group_connected_paths:
-            for group_index, group_contours in enumerate(group_connected_contours(contours)):
-                parts_by_key: Dict[Tuple[str, str], list[str]] = {}
-                for item in group_contours:
-                    layer = color_layer_for_rule(item.rule, force_color_layers=force_color_layers)
-                    scaled = [(x * pixel_to_mm, y * pixel_to_mm) for x, y in item.points]
-                    if not scaled:
-                        continue
-                    path_data = build_bezier_path(scaled, item.closed) if use_bezier else build_polyline_path(scaled, item.closed)
-                    color_hex = rgb_to_hex(fill_rgb_for(item))
-                    key = (layer, color_hex)
-                    parts_by_key.setdefault(key, []).append(path_data)
-                for key, parts in parts_by_key.items():
-                    layer, color_hex = key
-                    if layer not in groups:
-                        groups[layer] = dwg.g(id=layer)
-                        dwg.add(groups[layer])
-                    object_group = dwg.g(id=f"{layer}_object_{group_index + 1}")
-                    object_group.add(
-                        dwg.path(
-                            d=" ".join(parts),
-                            fill=color_hex,
-                            stroke=color_hex,
-                            stroke_width=max(0.05, pixel_to_mm),
-                            **{"fill-rule": "evenodd"}
-                        )
-                    )
-                    groups[layer].add(object_group)
-        else:
-            for group_key, parts in layer_paths.items():
-                layer = layer_group_ids[group_key]
-                groups[layer].add(
-                    dwg.path(
-                        d=" ".join(parts),
-                        fill=layer_colors.get(group_key, "#000000"),
-                        stroke=layer_colors.get(group_key, "#000000"),
-                        stroke_width=max(0.05, pixel_to_mm),
-                        **{"fill-rule": "evenodd"}
-                    )
+        # Flächen werden je Layer/Farbe zusammengefasst. Das erhält Löcher über
+        # ``evenodd`` zuverlässig und verhindert, dass die optionale Objekt-
+        # Gruppierung offene Pfade verschluckt oder getrennte Flächen verbindet.
+        for group_key, parts in layer_paths.items():
+            layer = layer_group_ids[group_key]
+            groups[layer].add(
+                dwg.path(
+                    d=" ".join(parts),
+                    fill=layer_colors.get(group_key, "#000000"),
+                    stroke=layer_colors.get(group_key, "#000000"),
+                    stroke_width=max(0.05, pixel_to_mm),
+                    **{"fill-rule": "evenodd"}
                 )
+            )
 
         dwg.save()
         return
@@ -2240,6 +2215,54 @@ def export_svg(
         )
 
     dwg.save()
+
+
+def export_pdf(
+    output_path: str,
+    image_size: Tuple[int, int],
+    contours: List[DetectedContour],
+    pixel_to_mm: float,
+    fill_closed_shapes: bool = False,
+    use_bezier: bool = False,
+    group_connected_paths: bool = False,
+    force_color_layers: bool = False,
+    mask_fill_colors: Optional[Dict[int, Tuple[int, int, int]]] = None,
+) -> None:
+    """Export the SVG path geometry as a true vector PDF (without rasterizing)."""
+    descriptor, temp_svg_name = tempfile.mkstemp(prefix="vektorrazor_", suffix=".svg")
+    os.close(descriptor)
+    temp_svg = Path(temp_svg_name)
+    try:
+        export_svg(
+            str(temp_svg),
+            image_size,
+            contours,
+            pixel_to_mm,
+            fill_closed_shapes=fill_closed_shapes,
+            use_bezier=use_bezier,
+            group_connected_paths=group_connected_paths,
+            force_color_layers=force_color_layers,
+            mask_fill_colors=mask_fill_colors,
+        )
+        try:
+            import pymupdf
+        except ImportError as exc:
+            raise RuntimeError("Für Vektor-PDF wird PyMuPDF benötigt.") from exc
+        svg_document = pymupdf.open("svg", temp_svg.read_bytes())
+        try:
+            pdf_data = svg_document.convert_to_pdf()
+        finally:
+            svg_document.close()
+        pdf_document = pymupdf.open("pdf", pdf_data)
+        try:
+            pdf_document.save(output_path)
+        finally:
+            pdf_document.close()
+    finally:
+        try:
+            temp_svg.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def export_dxf(
