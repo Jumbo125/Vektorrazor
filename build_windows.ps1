@@ -64,6 +64,16 @@ foreach ($File in 'README.md', 'README.de.md', 'README.en.md', 'LICENSE', 'NOTIC
     }
 }
 
+# vektorrazor_config wird von der EXE zur Laufzeit neben sich selbst erwartet
+# (Sprachdateien, Real-ESRGAN-Modelle/Binaries + deren Lizenzen). Ohne diesen
+# Ordner fehlen Übersetzungen und das KI-Upscaling im Release-Zip.
+$ConfigSource = Join-Path $RootDir 'vektorrazor_config'
+$ConfigDest = Join-Path $StageDir 'vektorrazor_config'
+Copy-Item -LiteralPath $ConfigSource -Destination $ConfigDest -Recurse -Force
+# settings.json enthaelt persoenliche, lokale Pfade des Build-Rechners und
+# wird von der App beim ersten Start automatisch neu angelegt.
+Remove-Item -LiteralPath (Join-Path $ConfigDest 'settings.json') -Force -ErrorAction SilentlyContinue
+
 Remove-Item -LiteralPath $Archive, $Checksum -Force -ErrorAction SilentlyContinue
 Compress-Archive -LiteralPath $StageDir -DestinationPath $Archive -CompressionLevel Optimal
 $Hash = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvariant()

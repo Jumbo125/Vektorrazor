@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 # Generierte Build-Artefakte und lokale Assets
 /build/
 /assets/
@@ -9,8 +8,14 @@
 /venv/
 /venv_linux/
 /release/
-=======
->>>>>>> 3b81d7378168d47af71c9e179bd812abf9dcdd8e
+
+# Real-ESRGAN Modell-/Binärdateien: bleiben lokal, werden von
+# build_windows.ps1 trotzdem ins Release-Zip kopiert, aber nicht ins Repo
+# commited. Lizenz-/Notice-Dateien in diesem Ordner bleiben getrackt.
+/vektorrazor_config/real_esrgan/models/*.bin
+/vektorrazor_config/real_esrgan/models/*.param
+/vektorrazor_config/real_esrgan/windows/*.exe
+/vektorrazor_config/real_esrgan/windows/*.dll
 
 __pycache__/
 *.py[cod]

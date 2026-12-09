@@ -13,6 +13,16 @@ import sys
 
 from PIL import Image
 
+# Pillows Decompression-Bomb-Schutz ist fuer untrusted Uploads auf Servern
+# gedacht, nicht fuer lokal vom Nutzer ausgewaehlte Bilder. Mehrere
+# Real-ESRGAN-Passes (nur x2/x3/x4 verfuegbar) schiessen bei krummen
+# Zielfaktoren ueber das Ziel hinaus, bevor am Ende auf die Zielgroesse
+# zurueckskaliert wird - das reisst sonst schon bei vergleichsweise
+# harmlosen Zielgroessen (z. B. 10000 px) die Standardgrenze von Pillow.
+# Grenze hier auf 500 MB RGBA-Rohdaten anheben; Pillows harte Fehlergrenze
+# liegt beim Doppelten davon (~1 GB).
+Image.MAX_IMAGE_PIXELS = (500 * 1024 * 1024) // 4
+
 
 @dataclass(frozen=True)
 class AiUpscalePaths:
