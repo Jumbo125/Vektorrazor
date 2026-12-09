@@ -9,7 +9,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('assets/vektorrazor_icon.png', 'assets'), ('assets/vektorrazor.ico', 'assets')],
+    datas=[('assets/vektorrazor.ico', 'assets'), ('assets/vektorrazor_icon.png', 'assets')],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
@@ -39,4 +39,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    version='C:/Vektorrazor-Windows-amd64-2026-06-11/DEV/Vektorrazor-main/build/version_info.generated.txt',
+    icon=['assets/vektorrazor.ico'],
 )
